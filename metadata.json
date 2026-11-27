@@ -1,0 +1,6 @@
+{
+  "name": "TypeBench",
+  "description": "Precision typing trainer for programming languages and custom text with Monkeytype-grade analytics and session history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
