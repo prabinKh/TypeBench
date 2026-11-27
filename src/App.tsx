@@ -23,9 +23,19 @@ import { ReviewQueueView } from './components/ReviewQueueView';
 import { NavDestination, Sidebar } from './components/Sidebar';
 import { TypingArena } from './components/TypingArena';
 import { DSA_CURRICULUM } from './data/dsaCurriculum';
-import { buildApiHeaders, fetchAuthMe, TypingProgressDraft } from './engine/apiClient';
+import {
+  buildApiHeaders,
+  fetchAuthMe,
+  rotateClientId,
+  TypingProgressDraft,
+} from './engine/apiClient';
 import { generateWeakKeyDrill } from './engine/weakKeyDrill';
-import { SnippetPayload, useTypingHistory } from './hooks/useTypingHistory';
+import {
+  clearWorkspaceCache,
+  getWorkspaceScope,
+  SnippetPayload,
+  useTypingHistory,
+} from './hooks/useTypingHistory';
 import {
   AuthUser,
   CharErrorBreakdown,
@@ -72,6 +82,15 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
 
+  const handleBootstrapUser = useCallback((user: AuthUser | null) => {
+    setAuthUser((prev) => {
+      if (user && prev?.id === user.id && prev.email === user.email && prev.displayName === user.displayName) {
+        return prev;
+      }
+      return user;
+    });
+  }, []);
+
   const {
     history,
     settings,
@@ -91,12 +110,11 @@ export default function App() {
     updateProfile,
     updateResumeState,
     markDsaCompleted,
-    mergeCompletedDsaIds,
     addCustomDsaProblem,
     deleteCustomDsaProblem,
     addCustomDsaCategory,
     deleteCustomDsaCategory,
-  } = useTypingHistory(authToken, authUser?.id ?? null);
+  } = useTypingHistory(authToken, authUser?.id ?? null, handleBootstrapUser);
 
   const hasDeepLinkRef = useRef(
     typeof window !== 'undefined' &&
@@ -309,38 +327,39 @@ export default function App() {
     setSessionKey((k) => k + 1);
   }, [hydrationVersion, history, resumeState]);
 
-  const handleAuthenticated = useCallback(
-    (token: string, user: AuthUser) => {
-      setAuthToken(token);
-      setAuthUser(user);
-      if (user.completedDsaIds.length > 0) {
-        mergeCompletedDsaIds(user.completedDsaIds);
-      }
-      if (completedDsaIds.length > 0) {
-        fetch('/api/auth/dsa-progress', {
-          method: 'POST',
-          headers: buildApiHeaders(token),
-          body: JSON.stringify({ completedDsaIds }),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data: { user?: AuthUser } | null) => {
-            if (data?.user) setAuthUser(data.user);
-          })
-          .catch(() => {});
-      }
-    },
-    [completedDsaIds, mergeCompletedDsaIds, updateProfile]
-  );
+  const handleAuthenticated = useCallback((token: string, user: AuthUser) => {
+    // Rotate guest client ID so this browser's guest namespace is decoupled from the signed-in account
+    clearWorkspaceCache(getWorkspaceScope(null));
+    rotateClientId();
+    setNavStack([]);
+    setActiveResult(null);
+    setActiveItemId(null);
+    setAuthToken(token);
+    setAuthUser(user);
+  }, []);
 
-  const handleSignOut = useCallback(() => {
-    fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: buildApiHeaders(authToken),
-    }).catch(() => {});
+  const handleSignOut = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: buildApiHeaders(authToken),
+      });
+    } catch {
+      // Proceed with local sign-out even if network request fails
+    }
+    if (authUser?.id) {
+      clearWorkspaceCache(getWorkspaceScope(authUser.id));
+    }
+    clearWorkspaceCache(getWorkspaceScope(null));
+    rotateClientId();
+    setNavStack([]);
+    setActiveResult(null);
+    setActiveItemId(null);
+    setView('home');
     setAuthToken(null);
     setAuthUser(null);
-  }, [authToken]);
+  }, [authToken, authUser]);
 
   // Handle incoming ?deck=ID, #deck=..., or ?race=CODE links on initial mount
   useEffect(() => {

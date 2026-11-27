@@ -45,6 +45,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 
       const res = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: buildApiHeaders(),
         body: JSON.stringify(payload),
       });

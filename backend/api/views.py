@@ -26,6 +26,7 @@ from .helpers import (
     extract_bearer_token,
     get_authenticated_user,
     get_client_id,
+    get_or_create_workspace_for_user,
     http_get_no_redirect,
     infer_dsa_algorithm_category,
     merge_guest_workspace_into_user,
@@ -489,8 +490,8 @@ def auth_login(request):
             status=status.HTTP_401_UNAUTHORIZED,
         )
 
-    client_id = get_client_id(request)
-    merge_guest_workspace_into_user(client_id, user)
+    # Load only this user's own workspace; do not merge browser guest data into existing accounts
+    get_or_create_workspace_for_user(user)
     user.refresh_from_db()
     token = create_auth_token(user)
     resp = Response({'token': token, 'user': user.to_public_dict()})
@@ -520,6 +521,7 @@ def auth_logout(request):
         AuthToken.objects.filter(token=token).update(revoked=True)
     resp = Response({'ok': True})
     resp.delete_cookie('tb_auth_token', path='/')
+    resp.delete_cookie('tb_client_id', path='/')
     return resp
 
 
@@ -762,7 +764,18 @@ def dsa_repo_load(request, repo_key: str):
 @api_view(['GET'])
 def workspace_bootstrap(request):
     workspace, user = resolve_workspace(request)
-    return Response(workspace_to_payload(workspace, user))
+    resp = Response(workspace_to_payload(workspace, user))
+    generated_cid = getattr(request, '_generated_client_id', None)
+    if user is None and generated_cid:
+        resp.set_cookie(
+            'tb_client_id',
+            generated_cid,
+            max_age=30 * 24 * 60 * 60,
+            httponly=True,
+            samesite='Lax',
+            path='/',
+        )
+    return resp
 
 
 @api_view(['POST'])

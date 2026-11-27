@@ -309,7 +309,14 @@ def get_client_id(request) -> str:
     raw = request.headers.get('X-Client-Id', '').strip()
     if CLIENT_ID_REGEX.match(raw):
         return raw
-    return 'default'
+    cookie_cid = request.COOKIES.get('tb_client_id', '').strip()
+    if CLIENT_ID_REGEX.match(cookie_cid):
+        return cookie_cid
+    generated = getattr(request, '_generated_client_id', None)
+    if not generated:
+        generated = f'cli_{secrets.token_hex(8)}'
+        setattr(request, '_generated_client_id', generated)
+    return generated
 
 
 def seed_starters(workspace: WorkspaceProfile) -> None:
@@ -385,6 +392,8 @@ def resolve_workspace(request) -> Tuple[WorkspaceProfile, Optional[AccountUser]]
 @transaction.atomic
 def merge_guest_workspace_into_user(client_id: str, user: AccountUser) -> WorkspaceProfile:
     user_ws = get_or_create_workspace_for_user(user)
+    if not client_id or client_id == 'default':
+        return user_ws
     guest_ws = WorkspaceProfile.objects.filter(workspace_key=f'guest:{client_id}').first()
     if not guest_ws:
         return user_ws
@@ -492,6 +501,8 @@ def merge_guest_workspace_into_user(client_id: str, user: AccountUser) -> Worksp
 
     user_ws.updated_at = now_ms()
     user_ws.save()
+    # Consume the guest workspace so another user on the same browser cannot inherit it
+    guest_ws.delete()
     return user_ws
 
 

@@ -10,6 +10,7 @@ import {
   deleteCustomDsaProblemApi,
   deleteSnippetApi,
   fetchWorkspaceBootstrap,
+  getOrCreateClientId,
   recordSnippetResultApi,
   touchSnippetApi,
   updateProfileApi,
@@ -21,6 +22,7 @@ import {
 import { deriveSnippetTitle } from '../engine/typingMetrics';
 import { computeNextSrsSchedule } from '../engine/weakKeyDrill';
 import {
+  AuthUser,
   CodeLanguage,
   DsaProblem,
   HistoryItem,
@@ -34,9 +36,45 @@ import {
   UserProfile,
 } from '../types/typing';
 
-const HISTORY_STORAGE_KEY = 'typebench_history_v1';
-const SETTINGS_STORAGE_KEY = 'typebench_settings_v1';
-const PROFILE_STORAGE_KEY = 'typebench_profile_v1';
+const LEGACY_STORAGE_KEYS = [
+  'typebench_history_v1',
+  'typebench_settings_v1',
+  'typebench_profile_v1',
+  'typebench_completed_dsa_v1',
+  'typebench_custom_dsa_v1',
+  'typebench_custom_dsa_cats_v1',
+];
+
+export function getWorkspaceScope(authenticatedUserId: string | null): string {
+  if (authenticatedUserId) {
+    return `user:${authenticatedUserId}`;
+  }
+  return `guest:${getOrCreateClientId()}`;
+}
+
+function getScopeStorageKey(scope: string): string {
+  return `typebench_ws_${scope}_v1`;
+}
+
+export function clearWorkspaceCache(scope: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(getScopeStorageKey(scope));
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
+
+function clearLegacyGlobalKeys(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    for (const key of LEGACY_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors gracefully
+  }
+}
 
 const DEFAULT_SETTINGS: TypingSettings = {
   autoIndent: true,
@@ -58,6 +96,15 @@ const DEFAULT_PROFILE: UserProfile = {
   dailyLogs: {},
   sessionHistory: [],
 };
+
+interface ScopedWorkspaceSnapshot {
+  history: HistoryItem[];
+  settings: TypingSettings;
+  profile: UserProfile;
+  completedDsaIds: string[];
+  customDsaProblems: DsaProblem[];
+  customDsaCategories: string[];
+}
 
 function toDateKey(ts: number): string {
   const d = new Date(ts);
@@ -96,102 +143,119 @@ function createStarterHistory(): HistoryItem[] {
   }));
 }
 
-function loadHistory(): HistoryItem[] {
-  try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-    if (!raw) return createStarterHistory();
-    const parsed = JSON.parse(raw) as HistoryItem[];
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return createStarterHistory();
-    }
-    return parsed;
-  } catch {
-    return createStarterHistory();
+function normalizeSettings(raw: unknown): TypingSettings {
+  if (!raw || typeof raw !== 'object') return DEFAULT_SETTINGS;
+  const parsed = raw as Record<string, unknown>;
+
+  let smoothCaret: TypingSettings['smoothCaret'] = DEFAULT_SETTINGS.smoothCaret;
+  if (
+    parsed.smoothCaret === 'off' ||
+    parsed.smoothCaret === 'fast' ||
+    parsed.smoothCaret === 'medium' ||
+    parsed.smoothCaret === 'slow'
+  ) {
+    smoothCaret = parsed.smoothCaret;
+  } else if (typeof parsed.smoothCaret === 'boolean') {
+    smoothCaret = parsed.smoothCaret ? 'medium' : 'off';
   }
+
+  const caretStyle: TypingSettings['caretStyle'] =
+    parsed.caretStyle === 'default' ||
+    parsed.caretStyle === 'block' ||
+    parsed.caretStyle === 'outline' ||
+    parsed.caretStyle === 'underline'
+      ? parsed.caretStyle
+      : DEFAULT_SETTINGS.caretStyle;
+
+  const theme: ThemeId =
+    parsed.theme === 'serika' ||
+    parsed.theme === 'nord' ||
+    parsed.theme === 'tokyo' ||
+    parsed.theme === 'paper'
+      ? parsed.theme
+      : DEFAULT_SETTINGS.theme;
+
+  const soundProfile: SoundProfile =
+    parsed.soundProfile === 'off' ||
+    parsed.soundProfile === 'thocky' ||
+    parsed.soundProfile === 'creamy' ||
+    parsed.soundProfile === 'tactile' ||
+    parsed.soundProfile === 'clicky'
+      ? parsed.soundProfile
+      : parsed.soundEnabled === true
+        ? 'thocky'
+        : 'off';
+
+  const recallLevel: RecallLevel =
+    parsed.recallLevel === 'full' ||
+    parsed.recallLevel === 'fade' ||
+    parsed.recallLevel === 'blind'
+      ? parsed.recallLevel
+      : 'full';
+
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(parsed as Partial<TypingSettings>),
+    smoothCaret,
+    caretStyle,
+    theme,
+    soundProfile,
+    soundEnabled: soundProfile !== 'off',
+    recallLevel,
+    syntaxHighlighting:
+      typeof parsed.syntaxHighlighting === 'boolean' ? parsed.syntaxHighlighting : true,
+  };
 }
 
-function loadSettings(): TypingSettings {
-  try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-
-    let smoothCaret: TypingSettings['smoothCaret'] = DEFAULT_SETTINGS.smoothCaret;
-    if (
-      parsed.smoothCaret === 'off' ||
-      parsed.smoothCaret === 'fast' ||
-      parsed.smoothCaret === 'medium' ||
-      parsed.smoothCaret === 'slow'
-    ) {
-      smoothCaret = parsed.smoothCaret;
-    } else if (typeof parsed.smoothCaret === 'boolean') {
-      smoothCaret = parsed.smoothCaret ? 'medium' : 'off';
-    }
-
-    const caretStyle: TypingSettings['caretStyle'] =
-      parsed.caretStyle === 'default' ||
-      parsed.caretStyle === 'block' ||
-      parsed.caretStyle === 'outline' ||
-      parsed.caretStyle === 'underline'
-        ? parsed.caretStyle
-        : DEFAULT_SETTINGS.caretStyle;
-
-    const theme: ThemeId =
-      parsed.theme === 'serika' ||
-      parsed.theme === 'nord' ||
-      parsed.theme === 'tokyo' ||
-      parsed.theme === 'paper'
-        ? parsed.theme
-        : DEFAULT_SETTINGS.theme;
-
-    const soundProfile: SoundProfile =
-      parsed.soundProfile === 'off' ||
-      parsed.soundProfile === 'thocky' ||
-      parsed.soundProfile === 'creamy' ||
-      parsed.soundProfile === 'tactile' ||
-      parsed.soundProfile === 'clicky'
-        ? parsed.soundProfile
-        : parsed.soundEnabled === true
-          ? 'thocky'
-          : 'off';
-
-    const recallLevel: RecallLevel =
-      parsed.recallLevel === 'full' ||
-      parsed.recallLevel === 'fade' ||
-      parsed.recallLevel === 'blind'
-        ? parsed.recallLevel
-        : 'full';
-
-    return {
-      ...DEFAULT_SETTINGS,
-      ...(parsed as Partial<TypingSettings>),
-      smoothCaret,
-      caretStyle,
-      theme,
-      soundProfile,
-      soundEnabled: soundProfile !== 'off',
-      recallLevel,
-      syntaxHighlighting:
-        typeof parsed.syntaxHighlighting === 'boolean' ? parsed.syntaxHighlighting : true,
-    };
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
+function createCleanSnapshot(): ScopedWorkspaceSnapshot {
+  return {
+    history: createStarterHistory(),
+    settings: DEFAULT_SETTINGS,
+    profile: DEFAULT_PROFILE,
+    completedDsaIds: [],
+    customDsaProblems: [],
+    customDsaCategories: [],
+  };
 }
 
-function loadProfile(): UserProfile {
+function loadScopeSnapshot(scope: string): ScopedWorkspaceSnapshot {
   try {
-    const raw = window.localStorage.getItem(PROFILE_STORAGE_KEY);
-    if (!raw) return DEFAULT_PROFILE;
-    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    const raw = window.localStorage.getItem(getScopeStorageKey(scope));
+    if (!raw) return createCleanSnapshot();
+    const parsed = JSON.parse(raw) as Partial<ScopedWorkspaceSnapshot>;
+    const profileRaw: Partial<UserProfile> =
+      parsed.profile && typeof parsed.profile === 'object' ? parsed.profile : {};
     return {
-      ...DEFAULT_PROFILE,
-      ...parsed,
-      dailyLogs: parsed.dailyLogs && typeof parsed.dailyLogs === 'object' ? parsed.dailyLogs : {},
-      sessionHistory: Array.isArray(parsed.sessionHistory) ? parsed.sessionHistory : [],
+      history:
+        Array.isArray(parsed.history) && parsed.history.length > 0
+          ? parsed.history
+          : createStarterHistory(),
+      settings: normalizeSettings(parsed.settings),
+      profile: {
+        ...DEFAULT_PROFILE,
+        ...profileRaw,
+        dailyLogs:
+          profileRaw.dailyLogs && typeof profileRaw.dailyLogs === 'object'
+            ? profileRaw.dailyLogs
+            : {},
+        sessionHistory: Array.isArray(profileRaw.sessionHistory)
+          ? profileRaw.sessionHistory
+          : [],
+      },
+      completedDsaIds: Array.isArray(parsed.completedDsaIds)
+        ? parsed.completedDsaIds.filter((x): x is string => typeof x === 'string')
+        : [],
+      customDsaProblems: Array.isArray(parsed.customDsaProblems)
+        ? (parsed.customDsaProblems as DsaProblem[])
+        : [],
+      customDsaCategories: Array.isArray(parsed.customDsaCategories)
+        ? parsed.customDsaCategories.filter(
+            (x): x is string => typeof x === 'string' && x.trim().length > 0
+          )
+        : [],
     };
   } catch {
-    return DEFAULT_PROFILE;
+    return createCleanSnapshot();
   }
 }
 
@@ -208,58 +272,31 @@ export interface SnippetPayload {
   dsaCategory?: HistoryItem['dsaCategory'];
 }
 
-const COMPLETED_DSA_STORAGE_KEY = 'typebench_completed_dsa_v1';
-const CUSTOM_DSA_STORAGE_KEY = 'typebench_custom_dsa_v1';
-const CUSTOM_DSA_CATS_STORAGE_KEY = 'typebench_custom_dsa_cats_v1';
-
-function loadCompletedDsaIds(): string[] {
-  try {
-    const raw = window.localStorage.getItem(COMPLETED_DSA_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function loadCustomDsaProblems(): DsaProblem[] {
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_DSA_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as DsaProblem[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function loadCustomDsaCategories(): string[] {
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_DSA_CATS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
 export function useTypingHistory(
   authToken: string | null = null,
-  authenticatedUserId: string | null = null
+  authenticatedUserId: string | null = null,
+  onBootstrapUser?: (user: AuthUser | null) => void
 ) {
-  const [history, setHistory] = useState<HistoryItem[]>(() => loadHistory());
-  const [settings, setSettings] = useState<TypingSettings>(() => loadSettings());
-  const [profile, setProfile] = useState<UserProfile>(() => loadProfile());
-  const [completedDsaIds, setCompletedDsaIds] = useState<string[]>(() => loadCompletedDsaIds());
-  const [customDsaProblems, setCustomDsaProblems] = useState<DsaProblem[]>(() =>
-    loadCustomDsaProblems()
+  const initialScope = getWorkspaceScope(authenticatedUserId);
+  const initialSnapshotRef = useRef<ScopedWorkspaceSnapshot | null>(null);
+  if (!initialSnapshotRef.current) {
+    clearLegacyGlobalKeys();
+    initialSnapshotRef.current = loadScopeSnapshot(initialScope);
+  }
+
+  const [history, setHistory] = useState<HistoryItem[]>(() => initialSnapshotRef.current!.history);
+  const [settings, setSettings] = useState<TypingSettings>(
+    () => initialSnapshotRef.current!.settings
   );
-  const [customDsaCategories, setCustomDsaCategories] = useState<string[]>(() =>
-    loadCustomDsaCategories()
+  const [profile, setProfile] = useState<UserProfile>(() => initialSnapshotRef.current!.profile);
+  const [completedDsaIds, setCompletedDsaIds] = useState<string[]>(
+    () => initialSnapshotRef.current!.completedDsaIds
+  );
+  const [customDsaProblems, setCustomDsaProblems] = useState<DsaProblem[]>(
+    () => initialSnapshotRef.current!.customDsaProblems
+  );
+  const [customDsaCategories, setCustomDsaCategories] = useState<string[]>(
+    () => initialSnapshotRef.current!.customDsaCategories
   );
   const [resumeState, setResumeState] = useState<WorkspaceResumeState>({
     view: 'home',
@@ -269,12 +306,34 @@ export function useTypingHistory(
 
   const authTokenRef = useRef<string | null>(authToken);
   authTokenRef.current = authToken;
+  const onBootstrapUserRef = useRef(onBootstrapUser);
+  onBootstrapUserRef.current = onBootstrapUser;
+  const activeScopeRef = useRef<string>(initialScope);
+  const stateScopeRef = useRef<string>(initialScope);
 
   // Hydrate full workspace from Django SQLite database on mount and auth changes
   useEffect(() => {
     let cancelled = false;
+    const targetScope = getWorkspaceScope(authenticatedUserId);
+
+    if (activeScopeRef.current !== targetScope) {
+      activeScopeRef.current = targetScope;
+      const scoped = loadScopeSnapshot(targetScope);
+      stateScopeRef.current = targetScope;
+      setHistory(scoped.history);
+      setSettings(scoped.settings);
+      setProfile(scoped.profile);
+      setCompletedDsaIds(scoped.completedDsaIds);
+      setCustomDsaProblems(scoped.customDsaProblems);
+      setCustomDsaCategories(scoped.customDsaCategories);
+      setResumeState({ view: 'home', activeItemId: null });
+    }
+
     void fetchWorkspaceBootstrap(authToken).then((data) => {
       if (cancelled || !data) return;
+      const resolvedScope = data.user?.id ? getWorkspaceScope(data.user.id) : targetScope;
+      activeScopeRef.current = resolvedScope;
+      stateScopeRef.current = resolvedScope;
       setHistory(data.history);
       setSettings(data.settings);
       setProfile(data.profile);
@@ -284,6 +343,9 @@ export function useTypingHistory(
       if (data.resumeState) {
         setResumeState(data.resumeState);
       }
+      if (onBootstrapUserRef.current && data.user !== undefined) {
+        onBootstrapUserRef.current(data.user ?? null);
+      }
       setHydrationVersion((v) => v + 1);
     });
     return () => {
@@ -292,55 +354,30 @@ export function useTypingHistory(
   }, [authToken, authenticatedUserId]);
 
   useEffect(() => {
+    if (stateScopeRef.current !== activeScopeRef.current) return;
     try {
-      window.localStorage.setItem(CUSTOM_DSA_STORAGE_KEY, JSON.stringify(customDsaProblems));
+      const snapshot: ScopedWorkspaceSnapshot = {
+        history,
+        settings,
+        profile,
+        completedDsaIds,
+        customDsaProblems,
+        customDsaCategories,
+      };
+      window.localStorage.setItem(
+        getScopeStorageKey(activeScopeRef.current),
+        JSON.stringify(snapshot)
+      );
     } catch {
       // Ignore quota errors gracefully
     }
-  }, [customDsaProblems]);
+  }, [history, settings, profile, completedDsaIds, customDsaProblems, customDsaCategories]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(CUSTOM_DSA_CATS_STORAGE_KEY, JSON.stringify(customDsaCategories));
-    } catch {
-      // Ignore quota errors gracefully
-    }
-  }, [customDsaCategories]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
-    } catch {
-      // Ignore quota errors gracefully
-    }
-  }, [history]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(COMPLETED_DSA_STORAGE_KEY, JSON.stringify(completedDsaIds));
-    } catch {
-      // Ignore quota errors gracefully
-    }
-  }, [completedDsaIds]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-    } catch {
-      // Ignore quota errors gracefully
-    }
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', settings.theme);
     }
-  }, [settings]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
-    } catch {
-      // Ignore quota errors gracefully
-    }
-  }, [profile]);
+  }, [settings.theme]);
 
   const addOrSelectSnippet = useCallback((input: SnippetPayload): HistoryItem => {
     const now = Date.now();

@@ -299,3 +299,97 @@ class TypeBenchApiTests(TestCase):
                 content_type='application/json',
             )
             self.assertEqual(ai_res.status_code, 503)
+
+    def test_user_data_isolation_between_accounts_and_guests(self):
+        shared_browser_headers = {'HTTP_X_CLIENT_ID': 'shared_browser_cli_01'}
+
+        # User A registers and creates private snippet + custom DSA problem
+        reg_a = self.client.post(
+            '/api/auth/register',
+            data=json.dumps({
+                'email': 'usera@example.com',
+                'password': 'password123',
+                'displayName': 'User A',
+            }),
+            content_type='application/json',
+            **shared_browser_headers,
+        )
+        self.assertEqual(reg_a.status_code, 201)
+        token_a = reg_a.json()['token']
+        headers_a = {'HTTP_AUTHORIZATION': f'Bearer {token_a}', **shared_browser_headers}
+
+        snip_a = self.client.post(
+            '/api/workspace/snippets',
+            data=json.dumps({
+                'title': 'User A Private Code',
+                'content': 'print("secret from A")',
+                'mode': 'code',
+                'language': 'Python',
+            }),
+            content_type='application/json',
+            **headers_a,
+        )
+        self.assertEqual(snip_a.status_code, 201)
+
+        cat_a = self.client.post(
+            '/api/workspace/dsa/categories',
+            data=json.dumps({'name': 'User A Private Track'}),
+            content_type='application/json',
+            **headers_a,
+        )
+        self.assertEqual(cat_a.status_code, 201)
+
+        # User A signs out
+        self.client.post('/api/auth/logout', **headers_a)
+
+        # Guest on same browser adds a guest snippet, then User B logs into existing account
+        reg_b = self.client.post(
+            '/api/auth/register',
+            data=json.dumps({
+                'email': 'userb@example.com',
+                'password': 'password123',
+                'displayName': 'User B',
+            }),
+            content_type='application/json',
+            **shared_browser_headers,
+        )
+        self.assertEqual(reg_b.status_code, 201)
+        token_b = reg_b.json()['token']
+        headers_b = {'HTTP_AUTHORIZATION': f'Bearer {token_b}', **shared_browser_headers}
+
+        # Guest creates snippet on same browser after User B registered
+        self.client.post('/api/auth/logout', **headers_b)
+        guest_snip = self.client.post(
+            '/api/workspace/snippets',
+            data=json.dumps({
+                'title': 'Shared Browser Guest Input',
+                'content': 'guest only text',
+                'mode': 'text',
+            }),
+            content_type='application/json',
+            **shared_browser_headers,
+        )
+        self.assertEqual(guest_snip.status_code, 201)
+
+        # User B logs back in -> must see ONLY User B's workspace (neither User A nor guest)
+        login_b = self.client.post(
+            '/api/auth/login',
+            data=json.dumps({
+                'email': 'userb@example.com',
+                'password': 'password123',
+            }),
+            content_type='application/json',
+            **shared_browser_headers,
+        )
+        self.assertEqual(login_b.status_code, 200)
+        token_b2 = login_b.json()['token']
+        ws_b = self.client.get(
+            '/api/workspace',
+            HTTP_AUTHORIZATION=f'Bearer {token_b2}',
+            **shared_browser_headers,
+        )
+        self.assertEqual(ws_b.status_code, 200)
+        titles_b = [s['title'] for s in ws_b.json()['history']]
+        self.assertNotIn('User A Private Code', titles_b)
+        self.assertNotIn('Shared Browser Guest Input', titles_b)
+        self.assertNotIn('User A Private Track', ws_b.json()['customDsaCategories'])

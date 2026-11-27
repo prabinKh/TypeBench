@@ -11,20 +11,43 @@ import type { NavDestination } from '../components/Sidebar';
 import type { SnippetPayload } from '../hooks/useTypingHistory';
 
 const CLIENT_ID_STORAGE_KEY = 'typebench_client_id_v1';
+let memoryClientId: string | null = null;
+
+function generateClientId(): string {
+  return `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function getOrCreateClientId(): string {
   if (typeof window === 'undefined') return 'server';
   try {
     const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
     if (existing && /^[a-zA-Z0-9_-]{4,64}$/.test(existing)) {
+      memoryClientId = existing;
       return existing;
     }
-    const generated = `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const generated = memoryClientId ?? generateClientId();
+    memoryClientId = generated;
     window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, generated);
     return generated;
   } catch {
-    return 'default';
+    if (!memoryClientId) {
+      memoryClientId = generateClientId();
+    }
+    return memoryClientId;
   }
+}
+
+export function rotateClientId(): string {
+  const next = generateClientId();
+  memoryClientId = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(CLIENT_ID_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors gracefully
+    }
+  }
+  return next;
 }
 
 export function buildApiHeaders(token?: string | null): Record<string, string> {
@@ -124,6 +147,7 @@ export async function createSnippetApi(
   try {
     const res = await fetch('/api/workspace/snippets', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify({ id, ...payload }),
     });
@@ -143,6 +167,7 @@ export async function updateSnippetApi(
   try {
     const res = await fetch(`/api/workspace/snippets/${encodeURIComponent(id)}`, {
       method: 'PATCH',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify(updates),
     });
@@ -158,6 +183,7 @@ export async function touchSnippetApi(id: string, token: string | null): Promise
   try {
     await fetch(`/api/workspace/snippets/${encodeURIComponent(id)}`, {
       method: 'PATCH',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify({ touchOnly: true }),
     });
@@ -170,6 +196,7 @@ export async function deleteSnippetApi(id: string, token: string | null): Promis
   try {
     await fetch(`/api/workspace/snippets/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
     });
   } catch {
@@ -181,6 +208,7 @@ export async function clearSnippetsApi(token: string | null): Promise<void> {
   try {
     await fetch('/api/workspace/snippets/clear', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
     });
   } catch {
@@ -198,6 +226,7 @@ export async function recordSnippetResultApi(
   try {
     const res = await fetch(`/api/workspace/snippets/${encodeURIComponent(snippetId)}/results`, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify({
         result,
@@ -223,6 +252,7 @@ export async function updateSettingsApi(
   try {
     await fetch('/api/workspace/settings', {
       method: 'PATCH',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify(updates),
     });
@@ -238,6 +268,7 @@ export async function updateProfileApi(
   try {
     await fetch('/api/workspace/profile', {
       method: 'PATCH',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify(updates),
     });
@@ -250,6 +281,7 @@ export async function completeDsaApi(dsaId: string, token: string | null): Promi
   try {
     await fetch('/api/workspace/dsa/complete', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify({ dsaId }),
     });
@@ -262,6 +294,7 @@ export async function addCustomDsaCategoryApi(name: string, token: string | null
   try {
     await fetch('/api/workspace/dsa/categories', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify({ name }),
     });
@@ -277,6 +310,7 @@ export async function deleteCustomDsaCategoryApi(
   try {
     await fetch(`/api/workspace/dsa/categories?name=${encodeURIComponent(name)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
     });
   } catch {
@@ -291,6 +325,7 @@ export async function createCustomDsaProblemApi(
   try {
     await fetch('/api/workspace/dsa/problems', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
       body: JSON.stringify(problem),
     });
@@ -306,6 +341,7 @@ export async function deleteCustomDsaProblemApi(
   try {
     await fetch(`/api/workspace/dsa/problems/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      credentials: 'same-origin',
       headers: buildApiHeaders(token),
     });
   } catch {
