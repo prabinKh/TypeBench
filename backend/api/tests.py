@@ -1,6 +1,8 @@
 import json
 from unittest.mock import patch
 
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.test import Client, TestCase
 
 from .models import (
@@ -30,6 +32,23 @@ class TypeBenchApiTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()['ok'], True)
         self.assertEqual(res.json()['backend'], 'django')
+
+    def test_ensure_superuser_is_idempotent(self):
+        User = get_user_model()
+        with patch.dict(
+            'os.environ',
+            {
+                'DJANGO_SUPERUSER_EMAIL': 'admin-test@example.com',
+                'DJANGO_SUPERUSER_PASSWORD': 'test-only-password-123',
+            },
+            clear=False,
+        ):
+            call_command('ensure_superuser')
+            call_command('ensure_superuser')
+        user = User.objects.get(username='admin-test@example.com')
+        self.assertTrue(user.is_superuser)
+        self.assertTrue(user.is_staff)
+        self.assertEqual(user.email, 'admin-test@example.com')
 
     def test_guest_workspace_crud_and_typing_result_persistence(self):
         # 1. Bootstrap seeds starters once
