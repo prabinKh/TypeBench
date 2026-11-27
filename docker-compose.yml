@@ -25,13 +25,13 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "${WEB_PORT:-6000}:6000"
+      - "${WEB_PORT:-6100}:6100"
     depends_on:
       backend:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      PORT: 6000
+      PORT: 6100
       DJANGO_BACKEND_URL: http://backend:8000
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       SESSION_SECRET: ${SESSION_SECRET:-}
