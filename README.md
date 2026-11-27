@@ -129,5 +129,5 @@ Copy `.env.example` to `.env.local` and set `GEMINI_API_KEY` to enable server-si
 
 ### 4. Run Backend Tests
 ```bash
-python backend/manage.py test api
+python backend/manage.py test api .
 ```
