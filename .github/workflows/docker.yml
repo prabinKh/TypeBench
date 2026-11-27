@@ -1,0 +1,281 @@
+name: Docker
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: docker-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  test:
+    name: Typecheck & backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install frontend dependencies & lint
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies & run tests
+        run: |
+          pip install -r backend/requirements.txt
+          python backend/manage.py test api
+
+  frontend:
+    name: Build frontend image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set image name
+        run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}/frontend" >> "$GITHUB_ENV"
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
+
+  backend:
+    name: Build backend image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set image name
+        run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}/backend" >> "$GITHUB_ENV"
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=min
+
+  deploy:
+    name: Deploy over SSH
+    needs: [test, frontend, backend]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check SSH secrets
+        id: ssh_check
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+        run: |
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ] || [ -z "$SSH_PASSWORD" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping SSH deploy: set SSH_HOST, SSH_USER, and SSH_PASSWORD in GitHub Secrets."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.ssh_check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set image tags
+        if: steps.ssh_check.outputs.ready == 'true'
+        run: |
+          prefix="${GITHUB_REPOSITORY,,}"
+          echo "FRONTEND_IMAGE=ghcr.io/${prefix}/frontend:latest" >> "$GITHUB_ENV"
+          echo "BACKEND_IMAGE=ghcr.io/${prefix}/backend:latest" >> "$GITHUB_ENV"
+
+      - name: Resolve SSH connection
+        if: steps.ssh_check.outputs.ready == 'true'
+        id: ssh
+        run: |
+          echo "host=${{ secrets.SSH_HOST }}" >> "$GITHUB_OUTPUT"
+          echo "user=${{ secrets.SSH_USER }}" >> "$GITHUB_OUTPUT"
+          echo "port=${{ secrets.SSH_PORT || '22' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure remote directory exists
+        if: steps.ssh_check.outputs.ready == 'true'
+        uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ steps.ssh.outputs.host }}
+          username: ${{ steps.ssh.outputs.user }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: ${{ steps.ssh.outputs.port }}
+          script: mkdir -p "$HOME/typebench"
+
+      - name: Copy compose file to host
+        if: steps.ssh_check.outputs.ready == 'true'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ steps.ssh.outputs.host }}
+          username: ${{ steps.ssh.outputs.user }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: ${{ steps.ssh.outputs.port }}
+          source: docker-compose.deploy.yml
+          target: typebench
+          overwrite: true
+
+      - name: Pull images and restart containers
+        if: steps.ssh_check.outputs.ready == 'true'
+        uses: appleboy/ssh-action@v1.2.2
+        env:
+          FRONTEND_IMAGE: ${{ env.FRONTEND_IMAGE }}
+          BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WEB_PORT: ${{ vars.WEB_PORT || '6000' }}
+          API_PORT: ${{ vars.API_PORT || '8000' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          SSH_PASSWORD: ${{ secrets.SSH_PASSWORD }}
+        with:
+          host: ${{ steps.ssh.outputs.host }}
+          username: ${{ steps.ssh.outputs.user }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          port: ${{ steps.ssh.outputs.port }}
+          command_timeout: 10m
+          envs: FRONTEND_IMAGE,BACKEND_IMAGE,GHCR_USER,GHCR_TOKEN,WEB_PORT,API_PORT,GEMINI_API_KEY,DJANGO_SECRET_KEY,SESSION_SECRET,SSH_PASSWORD
+          script: |
+            set -euo pipefail
+            APP_DIR="$HOME/typebench"
+            mkdir -p "$APP_DIR"
+            cd "$APP_DIR"
+            mv -f docker-compose.deploy.yml docker-compose.yml
+            cat <<EOF > .env
+            FRONTEND_IMAGE=${FRONTEND_IMAGE}
+            BACKEND_IMAGE=${BACKEND_IMAGE}
+            WEB_PORT=${WEB_PORT:-6000}
+            API_PORT=${API_PORT:-8000}
+            GEMINI_API_KEY=${GEMINI_API_KEY:-}
+            DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY:-}
+            SESSION_SECRET=${SESSION_SECRET:-}
+            EOF
+
+            # Helper: run docker, escalate with sudo if needed
+            run_docker() {
+              if docker info > /dev/null 2>&1; then
+                docker "$@"
+              elif sudo -n docker info > /dev/null 2>&1; then
+                sudo docker "$@"
+              else
+                printf '%s\n' "$SSH_PASSWORD" | sudo -S -p '' docker "$@"
+              fi
+            }
+
+            # Prefer IPv4 to avoid ghcr.io IPv6 connection resets on VPS
+            if [ -f /etc/gai.conf ] && ! grep -q "^precedence ::ffff:0:0/96  100" /etc/gai.conf; then
+              sudo sed -i 's/#precedence ::ffff:0:0\/96  100/precedence ::ffff:0:0\/96  100/' /etc/gai.conf 2>/dev/null || true
+            fi
+
+            echo "Logging in to GHCR..."
+            run_docker login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN"
+
+            echo "Pulling TypeBench images with auto-retry..."
+            PULL_SUCCESS=false
+            for attempt in 1 2 3 4 5; do
+              if run_docker compose -p typebench pull; then
+                PULL_SUCCESS=true
+                break
+              fi
+              echo "Pull attempt $attempt failed (network reset). Retrying in 5s..."
+              sleep 5
+            done
+
+            if [ "$PULL_SUCCESS" != "true" ]; then
+              echo "Error: Failed to pull images after 5 attempts."
+              exit 1
+            fi
+
+            echo "Starting TypeBench containers on ports: Frontend=$WEB_PORT, Backend=$API_PORT..."
+            run_docker compose -p typebench up -d --remove-orphans
+
+            run_docker image prune -f
+            echo "=== TypeBench deployed successfully on ports: Frontend=$WEB_PORT, Backend=$API_PORT ==="

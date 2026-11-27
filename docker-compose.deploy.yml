@@ -1,0 +1,40 @@
+services:
+  backend:
+    image: ${BACKEND_IMAGE}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-false}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-typebench-change-me-in-production}
+      DJANGO_DB_PATH: /app/data/db.sqlite3
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      - typebench_data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  frontend:
+    image: ${FRONTEND_IMAGE}
+    ports:
+      - "${WEB_PORT:-6000}:6000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 6000
+      DJANGO_BACKEND_URL: http://backend:8000
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+    volumes:
+      - typebench_node_data:/app/.data
+    restart: unless-stopped
+
+volumes:
+  typebench_data:
+  typebench_node_data:
