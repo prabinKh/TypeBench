@@ -24,6 +24,13 @@ class TypeBenchApiTests(TestCase):
         self.assertEqual(res.json()['ok'], True)
         self.assertEqual(res.json()['backend'], 'django')
 
+    def test_root_returns_api_status_when_dist_missing(self):
+        with patch('typebench_backend.urls.Path.is_file', return_value=False):
+            res = self.client.get('/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()['ok'], True)
+        self.assertEqual(res.json()['backend'], 'django')
+
     def test_guest_workspace_crud_and_typing_result_persistence(self):
         # 1. Bootstrap seeds starters once
         boot = self.client.get('/api/workspace', **self.guest_headers)

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.contrib import admin
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, JsonResponse
 from django.urls import include, path, re_path
 
 EXPLICIT_MIME_TYPES = {
@@ -36,6 +36,19 @@ def serve_spa_or_dist_asset(request, asset_path: str = ''):
 
     index_file = dist_dir / 'index.html'
     if not index_file.is_file():
+        if not asset_path:
+            return JsonResponse(
+                {
+                    'ok': True,
+                    'service': 'TypeBench Backend API',
+                    'backend': 'django',
+                    'database': 'sqlite3',
+                    'endpoints': {
+                        'health': '/api/health',
+                        'admin': '/admin/',
+                    },
+                }
+            )
         raise Http404('Frontend build (dist/index.html) not found.')
     return FileResponse(open(index_file, 'rb'), content_type='text/html; charset=utf-8')
 
